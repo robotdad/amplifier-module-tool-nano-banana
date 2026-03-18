@@ -5,7 +5,6 @@ bundle:
   description: Mockup-to-code visual AI assistant powered by Google Gemini VLM
 
 includes:
-  - bundle: git+https://github.com/microsoft/amplifier-foundation@main
   - bundle: nano-banana:behaviors/nano-banana
 ---
 
@@ -13,6 +12,3 @@ includes:
 
 @nano-banana:context/instructions.md
 
----
-
-@foundation:context/shared/common-system-base.md
