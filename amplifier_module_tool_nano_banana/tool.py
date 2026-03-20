@@ -113,13 +113,30 @@ class NanoBananaTool:
                 "reference_image_path": {
                     "type": "string",
                     "description": (
-                        "Optional reference image for generate operation. "
+                        "Optional single reference image for generate operation. "
                         "Use to guide style, composition, or content of generated image. "
                         "ALWAYS include this when the user says things like: 'based on', "
                         "'in the style of', 'referencing', 'like this image', 'similar to', "
                         "'using X as a reference', 'inspired by', 'matching', or provides "
-                        "an existing image they want the generation to derive from."
+                        "an existing image they want the generation to derive from. "
+                        "For multiple references, use reference_image_paths instead (or both)."
                     ),
+                },
+                "reference_image_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Optional list of reference images for generate operation (up to 14). "
+                        "Use when multiple images should guide the generation — style, layout, "
+                        "color palette, component examples, etc. "
+                        "ALWAYS include this when the user says things like: 'based on these', "
+                        "'referencing all of', 'combining these styles', "
+                        "'using these as references', 'inspired by all of these', "
+                        "or provides multiple existing images they want "
+                        "the generation to derive from. "
+                        "Can be combined with reference_image_path — all images are merged."
+                    ),
+                    "maxItems": 14,
                 },
             },
             "required": ["operation", "prompt"],
@@ -281,40 +298,36 @@ class NanoBananaTool:
                     error_msg = "number_of_images must be between 1 and 4"
                     return ToolResult(success=False, output=error_msg, error={"message": error_msg})
 
-                # Check for optional reference image
-                reference_image_path_str = input_data.get("reference_image_path")
-                reference_image_data = None
-                reference_mime_type = None
+                # Collect all reference image paths (single + array, merged)
+                ref_paths: list[str] = []
+                if single_ref := input_data.get("reference_image_path"):
+                    ref_paths.append(single_ref)
+                ref_paths.extend(input_data.get("reference_image_paths") or [])
 
-                if reference_image_path_str:
-                    reference_image_path = self._resolve_path(reference_image_path_str)
-                    with open(reference_image_path, "rb") as f:
-                        reference_image_data = f.read()
-                    reference_mime_type = self._get_mime_type(reference_image_path)
+                # Read all reference images
+                ref_images: list[tuple[bytes, str]] = []
+                for ref_path_str in ref_paths:
+                    ref_path = self._resolve_path(ref_path_str)
+                    with open(ref_path, "rb") as f:
+                        ref_images.append((f.read(), self._get_mime_type(ref_path)))
 
                 # Emit event before generation
-                event_data = {
+                event_data: dict[str, Any] = {
                     "output_path": str(output_path),
                     "model": self.model,
                     "prompt_length": len(prompt),
                     "number_of_images": number_of_images,
+                    "reference_image_count": len(ref_images),
                 }
-                if reference_image_path_str:
-                    event_data["reference_image_path"] = str(reference_image_path)
+                if ref_paths:
+                    event_data["reference_image_paths"] = ref_paths
 
                 await self.coordinator.hooks.emit("tool.vlm.generate", event_data)
 
                 # Build contents array for generation
-                contents = [prompt]
-                if reference_image_data:
-                    contents.append(
-                        {
-                            "inline_data": {
-                                "mime_type": reference_mime_type,
-                                "data": reference_image_data,
-                            }
-                        }
-                    )
+                contents: list[Any] = [prompt]
+                for ref_data, ref_mime in ref_images:
+                    contents.append({"inline_data": {"mime_type": ref_mime, "data": ref_data}})
 
                 # Generate image(s) using Gemini (Nano Banana Pro)
                 response = client.models.generate_content(
