@@ -37,7 +37,15 @@ async def mount(coordinator: ModuleCoordinator, config: dict[str, Any] | None = 
 
     Returns:
         None
+
+    Raises:
+        ImportError: If google-genai package is not installed
     """
+    try:
+        import google.genai  # noqa: F401
+    except ImportError as e:
+        raise ImportError("google-genai not installed. Run: pip install google-genai") from e
+
     config = config or {}
 
     # Get session.working_dir capability if not configured
