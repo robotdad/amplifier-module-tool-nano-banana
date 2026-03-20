@@ -70,7 +70,11 @@ Text-to-image via Gemini.
 - Create reference mockups from natural language descriptions
 - Produce wireframe variants (dark mode, mobile, etc.)
 - Can be chained with compare to validate output
-- Optional: `number_of_images` (1–4), `reference_image_path`
+- Required: `output_path` (.png or .jpg)
+- Optional: `number_of_images` (1–4)
+- Optional: `reference_image_path` — **ALWAYS include when the user says "based on",
+  "in the style of", "referencing", "like this", "similar to", "inspired by", "matching",
+  or provides an existing image to derive from. Never omit it when reference language is used.**
 
 ## Workflow: Mockup → Code
 

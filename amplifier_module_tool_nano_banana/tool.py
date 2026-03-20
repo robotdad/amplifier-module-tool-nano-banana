@@ -114,7 +114,11 @@ class NanoBananaTool:
                     "type": "string",
                     "description": (
                         "Optional reference image for generate operation. "
-                        "Use to guide style, composition, or content of generated image."
+                        "Use to guide style, composition, or content of generated image. "
+                        "ALWAYS include this when the user says things like: 'based on', "
+                        "'in the style of', 'referencing', 'like this image', 'similar to', "
+                        "'using X as a reference', 'inspired by', 'matching', or provides "
+                        "an existing image they want the generation to derive from."
                     ),
                 },
             },
