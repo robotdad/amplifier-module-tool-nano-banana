@@ -71,7 +71,15 @@ class NanoBananaTool:
                 },
                 "image_path": {
                     "type": "string",
-                    "description": "Image path (required for analyze operation)",
+                    "description": (
+                        "Image path (required for analyze operation). "
+                        "WARNING: If your end goal is to PRODUCE an image (image-to-image, "
+                        "image+text-to-image, variations, edits), use 'generate' with "
+                        "'reference_image_path' instead. Chaining analyze → generate loses "
+                        "visual fidelity through text bottleneck. Use 'analyze' ONLY for "
+                        "purely descriptive tasks (understanding components, extracting text, "
+                        "identifying layout)."
+                    ),
                 },
                 "image1_path": {
                     "type": "string",
