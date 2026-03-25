@@ -10,6 +10,40 @@ from amplifier_core import ModuleCoordinator, ToolResult
 
 logger = logging.getLogger(__name__)
 
+# Default model used when no override is provided.
+_DEFAULT_MODEL = "gemini-3-pro-image-preview"
+
+# Natural language aliases → canonical Gemini model name.
+# All lookups are case-insensitive and strip surrounding whitespace.
+_MODEL_ALIASES: dict[str, str] = {
+    # nano-banana pro (full capability, includes image generation)
+    "nano": _DEFAULT_MODEL,
+    "nano pro": _DEFAULT_MODEL,
+    "nano-pro": _DEFAULT_MODEL,
+    "nanopro": _DEFAULT_MODEL,
+    "pro": _DEFAULT_MODEL,
+    # nano-banana 2 (flash, fast)
+    "nano2": "gemini-3.1-flash-image-preview",
+    "nano 2": "gemini-3.1-flash-image-preview",
+    "nano-2": "gemini-3.1-flash-image-preview",
+    "2": "gemini-3.1-flash-image-preview",
+}
+
+
+def _resolve_model(value: str | None) -> str | None:
+    """Resolve a model name or natural language alias to a canonical Gemini model string.
+
+    Returns the resolved canonical name, or the stripped value if it is not a known
+    alias (so raw model strings like 'gemini-2.0-flash' pass through unchanged).
+    Returns None when *value* is None, empty, or whitespace-only.
+    """
+    if not value:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+    return _MODEL_ALIASES.get(stripped.lower(), stripped)
+
 
 class NanoBananaTool:
     """
@@ -30,13 +64,22 @@ class NanoBananaTool:
             config: Tool configuration
                 - api_key: Google API key (optional, uses GOOGLE_API_KEY env var if not set)
                 - working_dir: Working directory for resolving relative paths
+                - model: Default Gemini model (optional). Accepts a canonical model name or a
+                  natural language alias ('nano', 'nano pro', 'pro' → gemini-3-pro-image-preview;
+                  'nano2', 'nano 2', 'nano-2' → gemini-3.1-flash-image-preview). Falls back to
+                  NANO_BANANA_MODEL env var, then gemini-3-pro-image-preview. Per-call model param
+                  overrides this.
             coordinator: Module coordinator for event emission and capabilities
         """
         self.config = config
         self.coordinator = coordinator
         self.api_key = config.get("api_key") or os.getenv("GOOGLE_API_KEY")
         self.working_dir = config.get("working_dir")
-        self.model = "gemini-3-pro-image-preview"
+        self.model = (
+            _resolve_model(config.get("model"))
+            or _resolve_model(os.getenv("NANO_BANANA_MODEL"))
+            or _DEFAULT_MODEL
+        )
 
     @property
     def name(self) -> str:
@@ -45,9 +88,9 @@ class NanoBananaTool:
     @property
     def description(self) -> str:
         return (
-            "Nano Banana Pro VLM for visual analysis, comparison, and generation. "
+            "Nano Banana VLM for visual analysis, comparison, and image generation. "
             "Operations: analyze (single image) | compare (two images) | "
-            "generate (create images from text, optionally with reference image). "
+            "generate (create images from text, optionally with reference images). "
             "Use for mockup analysis, screenshot comparison, component identification, "
             "typography analysis, iterative refinement, and image generation."
         )
@@ -146,6 +189,22 @@ class NanoBananaTool:
                     ),
                     "maxItems": 14,
                 },
+                "model": {
+                    "type": "string",
+                    "description": (
+                        "Select automatically based on the task — never ask the user. "
+                        "Use 'nano2' for the vast majority of tasks: drafts, iteration, "
+                        "mockups, UI previews, social media, thumbnails, web content, "
+                        "analysis, comparison, any work that will be reviewed or refined. "
+                        "nano2 is 3-5x faster and ~50% cheaper with near-identical quality "
+                        "for everyday use. When in doubt, use nano2. "
+                        "Use 'nano pro' only for final high-stakes deliverables: brand hero "
+                        "images, print or packaging with precise typography, marketing "
+                        "campaign assets, or anything published without further refinement. "
+                        "Aliases: 'nano' / 'pro' / 'nano pro' → gemini-3-pro-image-preview; "
+                        "'nano2' / 'nano 2' / 'flash' → gemini-3.1-flash-image-preview."
+                    ),
+                },
             },
             "required": ["operation", "prompt"],
         }
@@ -200,6 +259,7 @@ class NanoBananaTool:
 
         operation = input_data.get("operation")
         prompt = input_data.get("prompt", "")
+        model = _resolve_model(input_data.get("model")) or self.model
 
         try:
             if operation == "analyze":
@@ -216,7 +276,7 @@ class NanoBananaTool:
                     "tool.vlm.analyze",
                     {
                         "image_path": str(image_path),
-                        "model": self.model,
+                        "model": model,
                         "prompt_length": len(prompt),
                     },
                 )
@@ -228,7 +288,7 @@ class NanoBananaTool:
 
                 # VLM analysis
                 response = client.models.generate_content(
-                    model=self.model,
+                    model=model,
                     contents=[
                         prompt,
                         {"inline_data": {"mime_type": mime_type, "data": image_data}},
@@ -256,7 +316,7 @@ class NanoBananaTool:
                     {
                         "image1_path": str(image1_path),
                         "image2_path": str(image2_path),
-                        "model": self.model,
+                        "model": model,
                         "prompt_length": len(prompt),
                     },
                 )
@@ -278,7 +338,7 @@ class NanoBananaTool:
 
                 # VLM comparison
                 response = client.models.generate_content(
-                    model=self.model,
+                    model=model,
                     contents=[
                         prompt,
                         {"inline_data": {"mime_type": mime_type1, "data": image1_data}},
@@ -322,7 +382,7 @@ class NanoBananaTool:
                 # Emit event before generation
                 event_data: dict[str, Any] = {
                     "output_path": str(output_path),
-                    "model": self.model,
+                    "model": model,
                     "prompt_length": len(prompt),
                     "number_of_images": number_of_images,
                     "reference_image_count": len(ref_images),
@@ -337,9 +397,9 @@ class NanoBananaTool:
                 for ref_data, ref_mime in ref_images:
                     contents.append({"inline_data": {"mime_type": ref_mime, "data": ref_data}})
 
-                # Generate image(s) using Gemini (Nano Banana Pro)
+                # Generate image(s) using Gemini
                 response = client.models.generate_content(
-                    model=self.model,
+                    model=model,
                     contents=contents,
                 )
 

@@ -52,6 +52,12 @@ line-length = 100
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 ignore = []
 
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+markers = [
+    "integration: tests that call external APIs (requires GOOGLE_API_KEY)",
+]
+
 [tool.pyright]
 typeCheckingMode = "strict"
 pythonVersion = "3.11"
