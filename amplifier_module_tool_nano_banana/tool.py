@@ -1,5 +1,6 @@
 """Nano Banana Pro Amplifier Tool implementation."""
 
+import asyncio
 import logging
 import mimetypes
 import os
@@ -26,8 +27,31 @@ _MODEL_ALIASES: dict[str, str] = {
     "nano2": "gemini-3.1-flash-image-preview",
     "nano 2": "gemini-3.1-flash-image-preview",
     "nano-2": "gemini-3.1-flash-image-preview",
+    "flash": "gemini-3.1-flash-image-preview",
     "2": "gemini-3.1-flash-image-preview",
 }
+
+# Error string markers that indicate a transient, retryable failure.
+_RETRYABLE_MARKERS: frozenset[str] = frozenset(
+    {"500", "503", "429", "INTERNAL", "UNAVAILABLE", "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED"}
+)
+
+
+class _EmptyResponseError(Exception):
+    """Raised when the model returns a successful response containing no usable content."""
+
+
+def _is_retryable(exc: Exception) -> bool:
+    """Return True if *exc* represents a transient error worth retrying."""
+    if isinstance(exc, _EmptyResponseError):
+        return True
+    return any(marker in str(exc) for marker in _RETRYABLE_MARKERS)
+
+
+def _validate_has_images(response: Any) -> None:
+    """Raise _EmptyResponseError when *response* contains no inline image parts."""
+    if not any(getattr(part, "inline_data", None) is not None for part in response.parts):
+        raise _EmptyResponseError("Model returned a response with no image parts")
 
 
 def _resolve_model(value: str | None) -> str | None:
@@ -80,6 +104,9 @@ class NanoBananaTool:
             or _resolve_model(os.getenv("NANO_BANANA_MODEL"))
             or _DEFAULT_MODEL
         )
+        # Retry + fallback config
+        self.max_retries = int(config.get("max_retries", 3))
+        self.fallback_model = _resolve_model(config.get("model_fallback"))
 
     @property
     def name(self) -> str:
@@ -236,6 +263,89 @@ class NanoBananaTool:
         # Default to PNG if unknown
         return mime_type or "image/png"
 
+    async def _call_with_retry(
+        self,
+        client: Any,
+        model: str,
+        contents: list[Any],
+        validate_fn: Any = None,
+    ) -> tuple[Any, str]:
+        """Call the Gemini API with automatic retry and model fallback.
+
+        Retries on transient failures (500, 503, 429, empty response) using
+        exponential backoff. After exhausting retries on the primary model,
+        falls back to ``self.fallback_model`` if one is configured.
+
+        Args:
+            client: Gemini client instance.
+            model: Primary model name to attempt first.
+            contents: Contents list forwarded to ``generate_content``.
+            validate_fn: Optional callable(response) raised as
+                ``_EmptyResponseError`` when the response contains no usable
+                content (e.g. no image parts for a generate call).
+
+        Returns:
+            ``(response, model_used)`` on success.
+
+        Raises:
+            Exception: The last exception once all retries and fallbacks fail.
+        """
+        models_to_try = [model]
+        if self.fallback_model and self.fallback_model != model:
+            models_to_try.append(self.fallback_model)
+
+        last_exc: Exception | None = None
+
+        for attempt_model in models_to_try:
+            for attempt in range(self.max_retries):
+                try:
+                    response = await asyncio.to_thread(
+                        client.models.generate_content,
+                        model=attempt_model,
+                        contents=contents,
+                    )
+                    if validate_fn is not None:
+                        validate_fn(response)
+                    return response, attempt_model
+
+                except Exception as exc:
+                    last_exc = exc
+                    if not _is_retryable(exc):
+                        raise
+
+                    is_last_attempt = attempt == self.max_retries - 1
+                    is_last_model = attempt_model == models_to_try[-1]
+
+                    if is_last_attempt and is_last_model:
+                        logger.warning(
+                            "VLM request failed — all retries and fallbacks exhausted "
+                            "(model=%s, attempt=%d/%d): %s",
+                            attempt_model,
+                            attempt + 1,
+                            self.max_retries,
+                            exc,
+                        )
+                    elif is_last_attempt:
+                        logger.warning(
+                            "VLM request exhausted retries on model=%s, trying fallback: %s",
+                            attempt_model,
+                            exc,
+                        )
+                    else:
+                        delay = 2**attempt
+                        logger.warning(
+                            "VLM request failed (model=%s, attempt=%d/%d): %s — retrying in %ds",
+                            attempt_model,
+                            attempt + 1,
+                            self.max_retries,
+                            exc,
+                            delay,
+                        )
+                        await asyncio.sleep(delay)
+
+        assert last_exc is not None
+        raise last_exc
+
     async def execute(self, input_data: dict[str, Any]) -> ToolResult:
         """Execute VLM operation.
 
@@ -286,16 +396,17 @@ class NanoBananaTool:
 
                 mime_type = self._get_mime_type(image_path)
 
-                # VLM analysis
-                response = client.models.generate_content(
-                    model=model,
-                    contents=[
+                # VLM analysis (with retry + fallback)
+                response, used_model = await self._call_with_retry(
+                    client,
+                    model,
+                    [
                         prompt,
                         {"inline_data": {"mime_type": mime_type, "data": image_data}},
                     ],
                 )
 
-                logger.info(f"VLM analysis completed for {image_path}")
+                logger.info("VLM analysis completed for %s (model=%s)", image_path, used_model)
                 return ToolResult(success=True, output={"analysis": response.text})
 
             elif operation == "compare":
@@ -336,10 +447,11 @@ class NanoBananaTool:
                 label1 = input_data.get("image1_label", "IMAGE 1")
                 label2 = input_data.get("image2_label", "IMAGE 2")
 
-                # VLM comparison
-                response = client.models.generate_content(
-                    model=model,
-                    contents=[
+                # VLM comparison (with retry + fallback)
+                response, used_model = await self._call_with_retry(
+                    client,
+                    model,
+                    [
                         prompt,
                         {"inline_data": {"mime_type": mime_type1, "data": image1_data}},
                         f"^ {label1}",
@@ -348,7 +460,12 @@ class NanoBananaTool:
                     ],
                 )
 
-                logger.info(f"VLM comparison completed for {image1_path} vs {image2_path}")
+                logger.info(
+                    "VLM comparison completed for %s vs %s (model=%s)",
+                    image1_path,
+                    image2_path,
+                    used_model,
+                )
                 return ToolResult(success=True, output={"comparison": response.text})
 
             elif operation == "generate":
@@ -397,10 +514,14 @@ class NanoBananaTool:
                 for ref_data, ref_mime in ref_images:
                     contents.append({"inline_data": {"mime_type": ref_mime, "data": ref_data}})
 
-                # Generate image(s) using Gemini
-                response = client.models.generate_content(
-                    model=model,
-                    contents=contents,
+                # Generate image(s) using Gemini (with retry + fallback).
+                # _validate_has_images treats an empty-parts response as retryable
+                # so the retry loop will re-attempt rather than returning immediately.
+                response, used_model = await self._call_with_retry(
+                    client,
+                    model,
+                    contents,
+                    validate_fn=_validate_has_images,
                 )
 
                 # Process generated images
@@ -442,7 +563,7 @@ class NanoBananaTool:
                     logger.error(error_msg)
                     return ToolResult(success=False, output=error_msg, error={"message": error_msg})
 
-                logger.info(f"Generated {len(generated_paths)} image(s)")
+                logger.info("Generated %d image(s) (model=%s)", len(generated_paths), used_model)
 
                 result_output = {
                     "generated_images": generated_paths,
