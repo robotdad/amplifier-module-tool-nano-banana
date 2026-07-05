@@ -231,7 +231,30 @@ Text-to-image generation via Gemini.
 - `output_path` (required): Where to save the generated image(s). Supports `.png` and `.jpg/.jpeg`
 - `number_of_images` (optional): Number of images to generate (1-4, default: 1)
 - `reference_image_path` (optional): Reference image to guide generation style
+- `vision_carrier` (optional, default: `false`): Return the generated image(s) as a vision
+  content-block carrier so the calling model can SEE the pixels, instead of the default
+  path-only dict above. The image is still written to disk either way.
 - When generating multiple images, they're saved with suffixes: `image_1.png`, `image_2.png`, etc.
+
+**Output with `vision_carrier: true`:**
+
+Instead of the dict above, `output` is a list of content blocks — a neutral text block
+(naming the count and saved paths, never the model's own descriptive text) followed by
+one `image` block per generated image:
+
+```json
+[
+  {"type": "text", "text": "Generated 1 image(s), saved to: output/generated-image.png"},
+  {
+    "type": "image",
+    "source": {
+      "type": "base64",
+      "media_type": "image/png",
+      "data": "<base64-encoded image bytes>"
+    }
+  }
+]
+```
 
 **Example prompts:**
 - "A minimalist login page with soft gradients"

@@ -62,10 +62,19 @@ async def main() -> int:
     if result.success:
         print("✅ SUCCESS!")
         print()
-        print(f"Generated images: {result.output.get('generated_images', [])}")
-        print(f"Count: {result.output.get('count', 0)}")
-        if 'text' in result.output:
-            print(f"Model response: {result.output['text']}")
+        if isinstance(result.output, list):
+            # vision_carrier=true: list of content blocks (text + image blocks)
+            image_blocks = [b for b in result.output if b.get("type") == "image"]
+            text_blocks = [b for b in result.output if b.get("type") == "text"]
+            print(f"Content blocks: {len(result.output)} ({len(image_blocks)} image)")
+            if text_blocks:
+                print(f"Carrier text: {text_blocks[0]['text']}")
+        else:
+            # vision_carrier=false (default): legacy path/count/text dict
+            print(f"Generated images: {result.output.get('generated_images', [])}")
+            print(f"Count: {result.output.get('count', 0)}")
+            if 'text' in result.output:
+                print(f"Model response: {result.output['text']}")
     else:
         print("❌ FAILED")
         print(f"Error: {result.output}")

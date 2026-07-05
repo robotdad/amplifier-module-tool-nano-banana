@@ -1,6 +1,7 @@
 """Nano Banana Pro Amplifier Tool implementation."""
 
 import asyncio
+import base64
 import logging
 import mimetypes
 import os
@@ -187,6 +188,18 @@ class NanoBananaTool:
                     "default": 1,
                     "minimum": 1,
                     "maximum": 4,
+                },
+                "vision_carrier": {
+                    "type": "boolean",
+                    "description": (
+                        "Return the generated image(s) as a vision content-block carrier "
+                        "so the model sees the actual pixels, instead of the default "
+                        "path-only dict output. Default: false (returns "
+                        "{generated_images, count, text}). Set true when the caller needs "
+                        "the model to visually inspect the generated image in this turn "
+                        "(generate operation only; ignored for analyze/compare)."
+                    ),
+                    "default": False,
                 },
                 "reference_image_path": {
                     "type": "string",
@@ -526,6 +539,11 @@ class NanoBananaTool:
 
                 # Process generated images
                 generated_paths = []
+                # Parallel lists (index-aligned with generated_paths) capturing the raw
+                # bytes as base64 + real MIME type, for the opt-in vision carrier below.
+                # Populated unconditionally (cheap) so disk-write flow is never disturbed.
+                generated_images_b64: list[str] = []
+                generated_mime_types: list[str] = []
                 image_count = 0
 
                 for part in response.parts:
@@ -552,6 +570,11 @@ class NanoBananaTool:
                             f.write(image_data)
 
                         generated_paths.append(str(current_output))
+                        generated_images_b64.append(base64.b64encode(image_data).decode("ascii"))
+                        generated_mime_types.append(
+                            getattr(part.inline_data, "mime_type", None)
+                            or self._get_mime_type(current_output)
+                        )
                         image_count += 1
 
                         # Stop if we've generated enough images
@@ -575,6 +598,31 @@ class NanoBananaTool:
                     if part.text is not None:
                         result_output["text"] = part.text
                         break
+
+                # Opt-in vision content-block carrier: lets the calling model SEE the
+                # generated image(s) as vision, instead of only the path-only dict above.
+                # Default (vision_carrier=false) leaves result_output byte-identical to
+                # the pre-existing behavior.
+                if bool(input_data.get("vision_carrier", False)):
+                    carrier_text = (
+                        f"Generated {len(generated_paths)} image(s), saved to: "
+                        f"{', '.join(generated_paths)}"
+                    )
+                    carrier_output: list[dict[str, Any]] = [{"type": "text", "text": carrier_text}]
+                    for b64_data, mime_type in zip(
+                        generated_images_b64, generated_mime_types, strict=True
+                    ):
+                        carrier_output.append(
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": mime_type,
+                                    "data": b64_data,
+                                },
+                            }
+                        )
+                    return ToolResult(success=True, output=carrier_output)
 
                 return ToolResult(success=True, output=result_output)
 
